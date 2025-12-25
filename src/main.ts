@@ -1,5 +1,4 @@
 import budgetApi from '@actual-app/api';
-import fs from 'fs';
 import { showConfigs, Config } from './configs.js';
 import type { APIAccountEntity } from '@actual-app/api/@types/loot-core/src/server/api-models.js';
 import type { TransactionEntity } from '@actual-app/api/@types/loot-core/src/types/models/index.js';
@@ -7,36 +6,39 @@ import type { TransactionEntity } from '@actual-app/api/@types/loot-core/src/typ
 
 // See https://actualbudget.org/docs/api/reference
 
+let numDupsRemoved = 0;
+
 /**
- * Deletes transactions that have matching date, payee, notes, payment, and deposit.
+ * Deletes duplicate transactions that have matching
+ * date, payee, notes, and amount.
  *
- * @param {object[]} transactions - List of transactions to check.
+ * Keeps the first (oldest) transaction in each group.
  */
 async function deleteMatchingTxns(txns: TransactionEntity[]) {
-  // Group transactions by date, payee, notes, payment, and deposit
-  const txnGroups: Record<string, TransactionEntity[]> = {};
-//   console.log(txns);
-  txns.forEach((txn) => {
-    // console.log(JSON.stringify(txn));
-    const key = `${txn.date}-${txn.payee}-${txn.notes}-${txn.amount}`;
-    if (!txnGroups[key]) {
-      txnGroups[key] = [];
-    }
-    txnGroups[key].push(txn);
-  });
+    const txnGroups: Record<string, TransactionEntity[]> = {};
 
-  // Identify groups with more than one transaction
-  const duplicateGroups = Object.values(txnGroups).filter((group) => group.length > 1);
-
-  // Use budgetApi to delete duplicate transactions
-  for (const group of duplicateGroups) {
-    // Keep the first transaction and delete the rest
-    for (let i = 1; i < group.length; i++) {
-      const txnToDelete = group[i];
-      console.log(JSON.stringify(txnToDelete));
-    //   await budgetApi.deleteTransaction(txnToDelete.id);
+    for (const txn of txns) {
+        const key = `${txn.date}-${txn.payee}-${txn.notes}-${txn.amount}`;
+        txnGroups[key] ??= [];
+        txnGroups[key].push(txn);
     }
-  }
+
+    const duplicateGroups = Object.values(txnGroups).filter(
+        group => group.length > 1
+    );
+
+    for (const group of duplicateGroups) {
+        // Optional: keep the earliest transaction
+        group.sort((a, b) => a.date.localeCompare(b.date));
+
+        // Delete all but the first
+        for (const txn of group.slice(1)) {
+            console.log(`Deleting txn ${txn.id}`, txn);
+
+            await budgetApi.deleteTransaction(txn.id);
+            numDupsRemoved += 1;
+        }
+    }
 }
 
 /** Runs the main actual budget data logic */
@@ -69,6 +71,8 @@ async function main() {
             const allTxnsForAccount: TransactionEntity[] = await budgetApi.getTransactions(account.id, "1900-01-01", `${new Date().getFullYear() + 1}-01-01`);
             await deleteMatchingTxns(allTxnsForAccount);
         }
+
+        console.log(numDupsRemoved);
 
         // Close actual budget connection
         await budgetApi.shutdown();
